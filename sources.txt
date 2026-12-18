@@ -1,0 +1,9 @@
+# Active curated China IPTV M3U sources (CCTV, Satellite, Local, HK/MO/TW)
+https://raw.githubusercontent.com/vbskycn/iptv/master/tv/iptv4.m3u
+https://raw.githubusercontent.com/YueChan/Live/main/IPTV.m3u
+https://raw.githubusercontent.com/YueChan/Live/main/GNTV.m3u
+https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u
+https://raw.githubusercontent.com/YanG-1989/m3u/main/Gather.m3u
+https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u
+https://raw.githubusercontent.com/jiandantv/IPTV2026/main/live.m3u
+https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u
