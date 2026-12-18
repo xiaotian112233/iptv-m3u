@@ -1,0 +1,22 @@
+{
+  "updated_at": "2026-12-18 05:25 UTC",
+  "sources_fetched": 8,
+  "raw_total": 4226,
+  "probed": 1713,
+  "live_raw_ok": 1025,
+  "live_m3u_entries": 823,
+  "full_m3u_entries": 864,
+  "live_unique_channels_by_group": {
+    "央视频道": 52,
+    "卫视频道": 44,
+    "港澳台频道": 58,
+    "地方频道": 326
+  },
+  "live_streams_by_group": {
+    "央视频道": 203,
+    "卫视频道": 167,
+    "港澳台频道": 134,
+    "地方频道": 521
+  },
+  "ipv6_fallback_count": 65
+}
