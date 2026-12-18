@@ -3,7 +3,6 @@ import concurrent.futures
 import datetime
 import ipaddress
 import json
-import os
 import re
 import ssl
 import time
@@ -19,7 +18,8 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
 TIMEOUT_FETCH = 15
 TIMEOUT_CHECK = 4.0
 MAX_WORKERS = 48
-MAX_URLS_PER_CHANNEL = 3
+MAX_URLS_PER_CHANNEL_LIVE = 1
+MAX_URLS_PER_CHANNEL_FULL = 2
 MAX_CHECK_CANDIDATES = 1800
 
 GROUP_ORDER = ["央视频道", "卫视频道", "港澳台频道", "地方频道"]
@@ -46,6 +46,9 @@ LOCAL_KW = re.compile(
     re.I,
 )
 BAD_KW = re.compile(r"(测试|购物|購物|彩票|成人|18\+|福利|色情|美女|直播带货|广告)", re.I)
+
+RES_RE = re.compile(r"RESOLUTION=(\d+)x(\d+)", re.I)
+BW_RE = re.compile(r"(?:AVERAGE-)?BANDWIDTH=(\d+)", re.I)
 
 
 def is_ipv6_url(url: str) -> bool:
@@ -74,12 +77,37 @@ def classify_channel(name: str, orig_group: str) -> str | None:
     return None
 
 
+def hint_quality_score(raw_name: str, url: str) -> int:
+    s = f"{raw_name} {url}".lower()
+    if any(k in s for k in ("4k", "2160p", "2160", "uhd")):
+        return 400
+    if any(k in s for k in ("1080p", "1080", "fhd", "蓝光", "超清", "12m", "8m")):
+        return 300
+    if any(k in s for k in ("720p", "720", "hd", "高清")):
+        return 200
+    if any(k in s for k in ("576p", "480p", "sd", "标清", "流畅")):
+        return 50
+    return 100
+
+
 def normalize_name(name: str) -> str:
     n = name.strip()
     n = re.sub(r"\s+", " ", n)
-    # Remove common noisy suffixes in parentheses/brackets
-    n = re.sub(r"[\[\(（](?:HD|FHD|4K|UHD|高清|超清|蓝光|流畅|备用|IPv4|IPv6|v4|v6|\d+p|\d+M)[\]\)）]", "", n, flags=re.I)
-    n = re.sub(r"\s+", "", n) if re.match(r"^CCTV[-\s]?\d", n, re.I) else n.strip()
+    # Remove trailing quality / backup / IP tags
+    n = re.sub(
+        r"[\[\(（](?:HD|FHD|4K|UHD|8K|高清|超清|蓝光|标清|流畅|备用|主|备|IPv4|IPv6|v4|v6|\d+p|\d+M|HEVC|H\.?26[45])[\]\)）]",
+        "",
+        n,
+        flags=re.I,
+    )
+    n = re.sub(r"\s*(?:HD|FHD|UHD|高清|超清|标清|流畅|备用)\s*$", "", n, flags=re.I)
+    # Unify CCTV names cleanly while keeping CCTV-5+ distinct from CCTV-5
+    m_cctv = re.match(r"^CCTV[-\s]*(\d+)(\+?)(?:\s*[-_:]?\s*[\u4e00-\u9fa5A-Za-z0-9]*)?$", n, re.I)
+    if m_cctv:
+        num = m_cctv.group(1)
+        plus = m_cctv.group(2)
+        if not any(k in n for k in ("欧洲", "美洲", "娱乐", "戏曲", "第一剧场", "怀旧", "风云", "兵器", "女性", "央视台球", "高尔夫", "卫生", "文化")):
+            return f"CCTV-{num}{plus}"
     n = re.sub(r"^CCTV(\d)", r"CCTV-\1", n, flags=re.I)
     return n.strip(" -_|")
 
@@ -119,46 +147,62 @@ def parse_m3u(text: str) -> list[dict]:
     return items
 
 
-def check_stream(item: dict) -> tuple[bool, float, dict]:
+def check_stream(item: dict) -> tuple[bool, dict]:
     url = item["url"]
     if is_ipv6_url(url):
-        # GitHub Actions runners lack IPv6 routing to China operator IPv6 streams
-        return False, 9999.0, {**item, "reason": "ipv6_skip"}
+        return False, {**item, "reason": "ipv6_skip"}
     start = time.monotonic()
     try:
         req = urllib.request.Request(
             url,
             headers={
                 "User-Agent": UA,
-                "Range": "bytes=0-4095",
+                "Range": "bytes=0-32767",
             },
         )
         with urllib.request.urlopen(req, timeout=TIMEOUT_CHECK, context=SSL_CTX) as resp:
             status = getattr(resp, "status", 200)
             if status not in (200, 206, 301, 302, 307, 308):
-                return False, 9999.0, {**item, "reason": f"http_{status}"}
+                return False, {**item, "reason": f"http_{status}"}
             ctype = (resp.headers.get("Content-Type") or "").lower()
-            chunk = resp.read(4096)
+            chunk = resp.read(32768)
             elapsed_ms = (time.monotonic() - start) * 1000.0
             if not chunk:
-                return False, 9999.0, {**item, "reason": "empty"}
-            head = chunk[:512].lstrip()
-            # Reject obvious HTML error / captcha / redirect pages
-            head_low = head.lower()
+                return False, {**item, "reason": "empty"}
+            head_low = chunk[:512].lstrip().lower()
             if "text/html" in ctype or head_low.startswith((b"<!doctype html", b"<html", b"<?xml")):
                 if b"#extm3u" not in head_low:
-                    return False, 9999.0, {**item, "reason": "html"}
+                    return False, {**item, "reason": "html"}
+
             is_m3u = b"#extm3u" in chunk.lower() or b"#extinf" in chunk.lower() or ".m3u8" in url.lower()
             is_media = any(t in ctype for t in ("video", "mpegurl", "octet-stream", "mp2t", "flv", "audio"))
             is_ts = len(chunk) > 188 and chunk[0:1] == b"\x47"
-            if is_m3u or is_media or is_ts or status in (200, 206):
-                # Reject tiny non-m3u plain text errors
-                if not is_m3u and not is_media and not is_ts and len(chunk) < 256:
-                    return False, 9999.0, {**item, "reason": "tiny_text"}
-                return True, round(elapsed_ms, 1), item
-            return False, 9999.0, {**item, "reason": "unknown_content"}
+            if not (is_m3u or is_media or is_ts or (status in (200, 206) and len(chunk) >= 256)):
+                return False, {**item, "reason": "unknown_content"}
+
+            # Extract highest resolution and bandwidth from HLS master playlist if present
+            res_h = 0
+            bw = 0
+            if b"#ext-x-stream-inf" in chunk.lower():
+                txt = chunk.decode("utf-8", errors="ignore")
+                for m in RES_RE.finditer(txt):
+                    h = int(m.group(2))
+                    if h > res_h:
+                        res_h = h
+                for m in BW_RE.finditer(txt):
+                    b = int(m.group(1))
+                    if b > bw:
+                        bw = b
+
+            return True, {
+                **item,
+                "latency": round(elapsed_ms, 1),
+                "res_h": res_h,
+                "bandwidth": bw,
+                "hint_score": hint_quality_score(item["name"], url),
+            }
     except Exception as e:
-        return False, 9999.0, {**item, "reason": type(e).__name__}
+        return False, {**item, "reason": type(e).__name__}
 
 
 def sort_channel_key(name: str):
@@ -170,17 +214,29 @@ def sort_channel_key(name: str):
     return (2, 0, 0, name)
 
 
-def write_m3u(path: str, grouped: dict[str, list[dict]], max_per_ch: int = MAX_URLS_PER_CHANNEL) -> int:
+def quality_rank_key(e: dict):
+    # Higher resolution first -> higher bandwidth -> higher HD hint -> faster latency -> prefer IPv4
+    return (
+        -int(e.get("res_h", 0)),
+        -int(e.get("bandwidth", 0)),
+        -int(e.get("hint_score", 0)),
+        float(e.get("latency", 9999.0)),
+        1 if is_ipv6_url(e["url"]) else 0,
+    )
+
+
+def write_m3u(path: str, grouped: dict[str, list[dict]], max_per_ch: int) -> tuple[int, dict[str, int]]:
     total = 0
+    by_group_counts = {}
     lines = [f'#EXTM3U x-tvg-url="{EPG_URL}"']
     for grp in GROUP_ORDER:
         entries = grouped.get(grp, [])
-        # Group by normalized name
         by_name = defaultdict(list)
         for e in entries:
             by_name[e["norm_name"]].append(e)
+        grp_count = 0
         for ch_name in sorted(by_name.keys(), key=sort_channel_key):
-            ch_items = sorted(by_name[ch_name], key=lambda x: (x.get("latency", 9999.0), 1 if is_ipv6_url(x["url"]) else 0))
+            ch_items = sorted(by_name[ch_name], key=quality_rank_key)
             for e in ch_items[:max_per_ch]:
                 logo = e["tvg_logo"] or f"{LOGO_BASE}{urllib.parse.quote(clean_logo_name(ch_name))}.png"
                 tvg_name = e["tvg_name"] or ch_name
@@ -189,9 +245,11 @@ def write_m3u(path: str, grouped: dict[str, list[dict]], max_per_ch: int = MAX_U
                 )
                 lines.append(e["url"])
                 total += 1
+                grp_count += 1
+        by_group_counts[grp] = grp_count
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(lines) + "\n")
-    return total
+    return total, by_group_counts
 
 
 def main():
@@ -199,19 +257,15 @@ def main():
         sources = [ln.strip() for ln in f if ln.strip() and not ln.strip().startswith("#")]
 
     raw_items = []
-    source_stats = {}
     for src in sources:
         try:
             txt = fetch_text(src)
             parsed = parse_m3u(txt)
-            source_stats[src] = len(parsed)
             raw_items.extend(parsed)
             print(f"[FETCH] OK {len(parsed):4d} entries from {src}")
         except Exception as e:
-            source_stats[src] = f"ERR:{type(e).__name__}"
             print(f"[FETCH] FAIL {e} from {src}")
 
-    # Deduplicate by URL and classify
     seen_urls = set()
     candidates = []
     ipv6_candidates = []
@@ -232,40 +286,44 @@ def main():
             "norm_name": norm,
             "group_norm": grp,
             "latency": 9999.0,
+            "res_h": 0,
+            "bandwidth": 0,
+            "hint_score": hint_quality_score(item["name"], url),
         }
         if is_ipv6_url(url):
             ipv6_candidates.append(rec)
         else:
             candidates.append(rec)
 
-    # Cap per-channel candidate count before probing to keep Actions fast (~2-3 min)
+    # Probe up to 8 candidates per channel so we can pick the highest-HD working one
     per_ch_count = defaultdict(int)
     probe_list = []
-    for rec in candidates:
+    for rec in sorted(candidates, key=lambda x: (-x["hint_score"], x["group_norm"], x["norm_name"])):
         key = (rec["group_norm"], rec["norm_name"])
         if per_ch_count[key] < 8 and len(probe_list) < MAX_CHECK_CANDIDATES:
             per_ch_count[key] += 1
             probe_list.append(rec)
 
-    print(f"[INFO] Classified unique IPv4={len(candidates)}, IPv6={len(ipv6_candidates)}, Probing={len(probe_list)}")
+    print(f"[INFO] Unique IPv4={len(candidates)}, IPv6={len(ipv6_candidates)}, Probing={len(probe_list)}")
 
     live_grouped = defaultdict(list)
     ok_count = 0
+    with_res_count = 0
     fail_reasons = defaultdict(int)
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
         futs = [ex.submit(check_stream, r) for r in probe_list]
         for fut in concurrent.futures.as_completed(futs):
-            ok, latency, rec = fut.result()
+            ok, rec = fut.result()
             if ok:
-                rec["latency"] = latency
                 live_grouped[rec["group_norm"]].append(rec)
                 ok_count += 1
+                if rec.get("res_h", 0) > 0:
+                    with_res_count += 1
             else:
                 fail_reasons[rec.get("reason", "err")] += 1
 
-    print(f"[CHECK] Live={ok_count}/{len(probe_list)}  FailReasons={dict(fail_reasons)}")
+    print(f"[CHECK] Live={ok_count}/{len(probe_list)} (explicit_res={with_res_count}) FailReasons={dict(fail_reasons)}")
 
-    # Build full fallback (verified fast IPv4 first + curated IPv6)
     full_grouped = defaultdict(list)
     for grp in GROUP_ORDER:
         full_grouped[grp].extend(live_grouped[grp])
@@ -273,22 +331,22 @@ def main():
         rec["latency"] = 5000.0
         full_grouped[rec["group_norm"]].append(rec)
 
-    live_total = write_m3u("live.m3u", live_grouped, max_per_ch=MAX_URLS_PER_CHANNEL)
-    full_total = write_m3u("live_full.m3u", full_grouped, max_per_ch=MAX_URLS_PER_CHANNEL)
+    live_total, live_by_group = write_m3u("live.m3u", live_grouped, max_per_ch=MAX_URLS_PER_CHANNEL_LIVE)
+    full_total, full_by_group = write_m3u("live_full.m3u", full_grouped, max_per_ch=MAX_URLS_PER_CHANNEL_FULL)
 
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    live_by_group = {g: len(live_grouped[g]) for g in GROUP_ORDER}
-    live_unique_ch = {g: len({x["norm_name"] for x in live_grouped[g]}) for g in GROUP_ORDER}
     stats = {
         "updated_at": now_utc,
+        "mode": "1-best-hd-per-channel",
         "sources_fetched": len(sources),
         "raw_total": len(raw_items),
         "probed": len(probe_list),
         "live_raw_ok": ok_count,
+        "streams_with_explicit_resolution": with_res_count,
         "live_m3u_entries": live_total,
+        "live_by_group": live_by_group,
         "full_m3u_entries": full_total,
-        "live_unique_channels_by_group": live_unique_ch,
-        "live_streams_by_group": live_by_group,
+        "full_by_group": full_by_group,
         "ipv6_fallback_count": len(ipv6_candidates),
     }
     with open("stats.json", "w", encoding="utf-8", newline="\n") as f:
@@ -300,30 +358,34 @@ def main():
 
 ## 订阅地址
 
-- **精简可用源（推荐，已测速排序、剔除失效链接）**  
+- **精简高清源（推荐，每个频道仅保留 1 条最高清且可用的线路）**  
   `https://raw.githubusercontent.com/xiaotian112233/iptv-m3u/main/live.m3u`
-- **完整双栈源（已验证 IPv4 优先 + IPv6 备用）**  
+- **双栈备用源（已验证最高清 IPv4 优先，每个频道最多保留 2 条，含 IPv6 备用）**  
   `https://raw.githubusercontent.com/xiaotian112233/iptv-m3u/main/live_full.m3u`
+
+## 选源规则
+
+1. 自动剔除 404 / 超时 / 空内容 / HTML 错误页。
+2. 对每个频道的全部可用线路按优先级排序：**真实 HLS 分辨率（4K > 1080p > 720p）→ 码率 → 高清标识 → 响应延迟**。
+3. `live.m3u` 严格执行**每个频道只保留 1 条最优可用线路**。
 
 ## 最新统计（{now_utc}）
 
-| 分类 | 可用频道数 | 保留线路数 |
+| 分类 | `live.m3u` 频道数（每台1条） | `live_full.m3u` 线路数 |
 | --- | ---: | ---: |
-| 央视频道 | {live_unique_ch['央视频道']} | {live_by_group['央视频道']} |
-| 卫视频道 | {live_unique_ch['卫视频道']} | {live_by_group['卫视频道']} |
-| 港澳台频道 | {live_unique_ch['港澳台频道']} | {live_by_group['港澳台频道']} |
-| 地方频道 | {live_unique_ch['地方频道']} | {live_by_group['地方频道']} |
+| 央视频道 | {live_by_group['央视频道']} | {full_by_group['央视频道']} |
+| 卫视频道 | {live_by_group['卫视频道']} | {full_by_group['卫视频道']} |
+| 港澳台频道 | {live_by_group['港澳台频道']} | {full_by_group['港澳台频道']} |
+| 地方频道 | {live_by_group['地方频道']} | {full_by_group['地方频道']} |
 
-- `live.m3u` 总条目：**{live_total}**
+- `live.m3u` 总条目：**{live_total}**（共 {live_total} 个独立频道）
 - `live_full.m3u` 总条目：**{full_total}**（含 {len(ipv6_candidates)} 条 IPv6 备用候选）
-- 抓取上游源：{len(sources)} 个（共 {len(raw_items)} 条原始条目，本次实测 {len(probe_list)} 条，可用 {ok_count} 条）
-
-> 说明：GitHub Actions 在海外节点执行探测，可能过滤掉部分仅限中国大陆/运营商 IPv6 访问的优质源；如家宽支持 IPv6，可同时订阅 `live_full.m3u`。
+- 抓取上游源：{len(sources)} 个（原始 {len(raw_items)} 条，实测 {len(probe_list)} 条，可用 {ok_count} 条，其中 {with_res_count} 条返回明确 HLS 分辨率标签）
 """
     with open("README.md", "w", encoding="utf-8", newline="\n") as f:
         f.write(readme)
 
-    print(f"[DONE] live.m3u={live_total}, live_full.m3u={full_total}")
+    print(f"[DONE] live.m3u={live_total} (1 per ch), live_full.m3u={full_total}")
 
 
 if __name__ == "__main__":
