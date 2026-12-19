@@ -1,24 +1,24 @@
 {
-  "updated_at": "2026-12-19 03:27 UTC",
+  "updated_at": "2026-12-19 11:20 UTC",
   "mode": "1-best-hd-per-channel",
   "sources_fetched": 8,
-  "raw_total": 4337,
-  "probed": 1741,
-  "live_raw_ok": 1122,
+  "raw_total": 4326,
+  "probed": 1738,
+  "live_raw_ok": 1103,
   "streams_with_explicit_resolution": 57,
-  "live_m3u_entries": 483,
+  "live_m3u_entries": 480,
   "live_by_group": {
     "央视频道": 50,
-    "卫视频道": 46,
-    "港澳台频道": 60,
-    "地方频道": 327
+    "卫视频道": 47,
+    "港澳台频道": 58,
+    "地方频道": 325
   },
-  "full_m3u_entries": 719,
+  "full_m3u_entries": 710,
   "full_by_group": {
     "央视频道": 89,
-    "卫视频道": 87,
-    "港澳台频道": 90,
-    "地方频道": 453
+    "卫视频道": 89,
+    "港澳台频道": 87,
+    "地方频道": 445
   },
   "ipv6_fallback_count": 65
 }
