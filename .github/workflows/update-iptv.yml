@@ -11,7 +11,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -21,8 +21,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Aggregate, validate and sort IPTV streams
-        run: python3 scripts/update_m3u.py
+      - name: Install ffprobe
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Aggregate, deep-verify and rank IPTV streams
+        run: python3 scripts/update_m3u.py --mode ci
 
       - name: Commit and push updated playlists
         run: |

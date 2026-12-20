@@ -1,9 +1,20 @@
 # Active curated China IPTV M3U sources (CCTV, Satellite, Local, HK/MO/TW)
-https://raw.githubusercontent.com/vbskycn/iptv/master/tv/iptv4.m3u
-https://raw.githubusercontent.com/YueChan/Live/main/IPTV.m3u
-https://raw.githubusercontent.com/YueChan/Live/main/GNTV.m3u
-https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u
-https://raw.githubusercontent.com/YanG-1989/m3u/main/Gather.m3u
-https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u
-https://raw.githubusercontent.com/jiandantv/IPTV2026/main/live.m3u
+# Domestic direct & aggregated IPv4/IPv6 (verified active 2026-12-20)
+https://raw.githubusercontent.com/CCSH/IPTV/main/live.m3u
+https://raw.githubusercontent.com/xiongjian83/TV1/master/output/result.m3u
 https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u
+https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv6.m3u
+https://raw.githubusercontent.com/vbskycn/iptv/master/tv/iptv4.m3u
+https://raw.githubusercontent.com/Hawaiine/Oasisic-IPTV/main/output/live.m3u
+https://raw.githubusercontent.com/Hawaiine/Oasisic-IPTV/main/output/live_backup.m3u
+https://raw.githubusercontent.com/zzgpy1/ITV/main/output/tv_ipv4.m3u
+https://raw.githubusercontent.com/hujingguang/ChinaIPTV/main/cnTV2_GuoNei.m3u8
+https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u
+https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u
+https://raw.githubusercontent.com/YueChan/Live/main/GNTV.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u
+# HK/MO/TW curated & frame-verified
+https://raw.githubusercontent.com/jamsluuuuu/iptv/main/china-hk-mo-tw-live.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/mo.m3u
+https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u

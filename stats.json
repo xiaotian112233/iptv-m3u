@@ -1,24 +1,36 @@
 {
-  "updated_at": "2026-12-20 03:06 UTC",
-  "mode": "1-best-hd-per-channel",
-  "sources_fetched": 8,
-  "raw_total": 4412,
-  "probed": 1800,
-  "live_raw_ok": 1186,
-  "streams_with_explicit_resolution": 60,
-  "live_m3u_entries": 516,
+  "updated_at": "2026-12-20 08:18 UTC",
+  "mode": "local",
+  "ffprobe_enabled": true,
+  "sources_fetched": "17/17",
+  "raw_total": 12898,
+  "probed": 3853,
+  "live_raw_ok": 1232,
+  "dropped_no_video": 148,
+  "geo_preserved_seeds": 0,
+  "live_m3u_entries": 601,
   "live_by_group": {
-    "央视频道": 49,
-    "卫视频道": 46,
-    "港澳台频道": 66,
-    "地方频道": 355
+    "央视频道": 43,
+    "卫视频道": 43,
+    "港澳台频道": 126,
+    "地方频道": 389
   },
-  "full_m3u_entries": 767,
+  "full_m3u_entries": 806,
   "full_by_group": {
-    "央视频道": 88,
-    "卫视频道": 88,
-    "港澳台频道": 102,
-    "地方频道": 489
+    "央视频道": 77,
+    "卫视频道": 80,
+    "港澳台频道": 190,
+    "地方频道": 459
   },
-  "ipv6_fallback_count": 65
+  "winner_resolution": {
+    "720p": 136,
+    "1080p": 365,
+    "SD": 86,
+    "4K": 7,
+    "unknown": 7
+  },
+  "domestic_cdn_winners": "187/475",
+  "overseas_relay_in_domestic": 19,
+  "avg_segment_speed_kbps": 1016.7,
+  "avg_latency_ms": 1010.7
 }
