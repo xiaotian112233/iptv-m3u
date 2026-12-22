@@ -1,36 +1,36 @@
 {
-  "updated_at": "2026-12-22 00:07 UTC",
+  "updated_at": "2026-12-22 05:49 UTC",
   "mode": "ci",
   "ffprobe_enabled": true,
   "sources_fetched": "17/17",
-  "raw_total": 13379,
-  "probed": 3848,
-  "live_raw_ok": 1124,
-  "dropped_no_video": 142,
-  "geo_preserved_seeds": 21,
-  "live_m3u_entries": 592,
+  "raw_total": 13431,
+  "probed": 3846,
+  "live_raw_ok": 1202,
+  "dropped_no_video": 138,
+  "geo_preserved_seeds": 18,
+  "live_m3u_entries": 622,
   "live_by_group": {
     "央视频道": 43,
-    "卫视频道": 45,
-    "港澳台频道": 114,
-    "地方频道": 390
+    "卫视频道": 46,
+    "港澳台频道": 121,
+    "地方频道": 412
   },
-  "full_m3u_entries": 771,
+  "full_m3u_entries": 821,
   "full_by_group": {
-    "央视频道": 77,
-    "卫视频道": 83,
-    "港澳台频道": 158,
-    "地方频道": 453
+    "央视频道": 76,
+    "卫视频道": 84,
+    "港澳台频道": 177,
+    "地方频道": 484
   },
   "winner_resolution": {
-    "1080p": 276,
-    "720p": 126,
-    "4K": 6,
-    "unknown": 109,
-    "SD": 75
+    "1080p": 321,
+    "720p": 143,
+    "4K": 7,
+    "SD": 87,
+    "unknown": 64
   },
-  "domestic_cdn_winners": "223/478",
-  "overseas_relay_in_domestic": 24,
-  "avg_segment_speed_kbps": 574.0,
-  "avg_latency_ms": 2403.7
+  "domestic_cdn_winners": "229/501",
+  "overseas_relay_in_domestic": 21,
+  "avg_segment_speed_kbps": 354.9,
+  "avg_latency_ms": 2169.5
 }
