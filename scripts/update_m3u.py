@@ -33,8 +33,15 @@ MAX_URLS_PER_CHANNEL_FULL = 2
 MAX_CHECK_CANDIDATES = 4200
 MAX_PER_HOST_PER_CHANNEL = 1
 FFPROBE_TOP_N = 3
+FFPROBE_4K_MAX_PER_CHANNEL = 8  # 标 4K 候选全部 ffprobe（每台上限，控 CI 时长）
 SEGMENT_SAMPLE_BYTES = 262144  # 256 KB
 DIRECT_SAMPLE_BYTES = 131072   # 128 KB
+# 新鲜度：节目时间距今/未来超过该秒数判定为冻结假源（2026-12-26 实查 lantian 一族）
+PDT_MAX_AGE_SEC = 1800
+PDT_MAX_FUTURE_SEC = 1800
+# 无 PDT 入围候选复抓间隔：按 TARGETDURATION 取，封顶避免 CI 拖长
+FROZEN_RECHECK_MIN_WAIT = 6.0
+FROZEN_RECHECK_MAX_WAIT = 15.0
 
 GROUP_ORDER = ["央视频道", "卫视频道", "港澳台频道", "地方频道"]
 DOMESTIC_GROUPS = {"央视频道", "卫视频道", "地方频道"}
@@ -111,10 +118,13 @@ DEPRIORITIZED_PROBE_HOSTS = {
 }
 
 # Known non-TV / game streaming / ad / dead hosts or paths
+# ali-m-l.cztv.com/channels/lantian/ 一族 2026-12-26 实测 18 条全为冻结循环假源
+# （节目时间写死在 2020/2023/2025 年、3 分片无限循环），整族拦截。
 BAD_URL_RE = re.compile(
     r"(live\.metshop\.top|/huya/|/douyu/|/bilibili/|ads\.ottera\.tv|"
     r"/audio/|\.mp3($|\?)|\.aac($|\?)|50\.7\.238\.114|pluto\.tv|plex\.tv|"
-    r"amtb\.cn|vod\.|trailer|preview)",
+    r"amtb\.cn|vod\.|trailer|preview|"
+    r"ali-m-l\.cztv\.com/channels/lantian/)",
     re.I,
 )
 
@@ -497,9 +507,19 @@ def clean_logo_name(name: str) -> str:
     return n.split(" ")[0]
 
 
+FOUR_K_HINT_RE = re.compile(
+    r"(?<![0-9])4k(?![0-9])|2160p|uhd|cctv[-_ ]?16[-_ ]?4k|cctv164k", re.I
+)
+
+
+def is_4k_hint(raw_name: str, url: str) -> bool:
+    # 64k/128k 音频不得命中 4k；cctv164k / channel4k2160p 必须命中
+    return bool(FOUR_K_HINT_RE.search(f"{raw_name} {url}"))
+
+
 def hint_quality_score(raw_name: str, url: str) -> int:
     s = f"{raw_name} {url}".lower()
-    if any(k in s for k in ("4k", "2160p", "uhd")):
+    if is_4k_hint(raw_name, url):
         return 300
     if any(k in s for k in ("1080p", "fhd", "蓝光", "超清")):
         return 220
@@ -582,8 +602,125 @@ def extract_media_segment(text: str, base_url: str) -> str | None:
     return segs[-1]
 
 
+def parse_playlist_meta(text: str, base_url: str) -> dict:
+    """解析媒体播放列表的新鲜度信息：PDT 窗口末端、序号、分片指纹、目标时长。
+
+    PDT 可能只标在首个分片上，故用「最后一个 PDT + 其后分片时长之和」
+    估算窗口末端，避免长 DVR 窗口被误判过期。
+    """
+    seq = None
+    target_dur = 0.0
+    endlist = False
+    segs: list[tuple[float, str]] = []
+    cur_dur = 0.0
+    last_pdt_epoch = None
+    dur_after_last_pdt = 0.0
+    for raw in text.splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        up = ln.upper()
+        if up.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                seq = int(ln.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif up.startswith("#EXT-X-TARGETDURATION:"):
+            try:
+                target_dur = float(ln.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+        elif up.startswith("#EXT-X-ENDLIST"):
+            endlist = True
+        elif up.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
+            pdt_raw = ln.split(":", 1)[1].strip()
+            try:
+                dt = datetime.datetime.fromisoformat(pdt_raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                last_pdt_epoch = dt.timestamp()
+                dur_after_last_pdt = 0.0
+            except ValueError:
+                pass
+        elif up.startswith("#EXTINF:"):
+            try:
+                cur_dur = float(ln.split(":", 1)[1].split(",", 1)[0])
+            except ValueError:
+                cur_dur = 0.0
+            if last_pdt_epoch is not None:
+                dur_after_last_pdt += cur_dur
+        elif not ln.startswith("#"):
+            segs.append((cur_dur, urllib.parse.urljoin(base_url, ln)))
+            cur_dur = 0.0
+    pdt_end_epoch = None
+    if last_pdt_epoch is not None:
+        pdt_end_epoch = last_pdt_epoch + dur_after_last_pdt
+    return {
+        "seq": seq,
+        "target_dur": target_dur,
+        "endlist": endlist,
+        "segs": segs,
+        "pdt_end_epoch": pdt_end_epoch,
+        "fingerprint": (seq, tuple(u for _, u in segs[-5:])),
+    }
+
+
+def pdt_stale_reason(meta: dict, now_epoch: float | None = None) -> str | None:
+    """PDT 窗口末端太旧或太超前 -> stale_pdt；无 PDT 返回 None（靠复抓判定）。"""
+    end = meta.get("pdt_end_epoch")
+    if end is None:
+        return None
+    now = time.time() if now_epoch is None else now_epoch
+    if now - end > PDT_MAX_AGE_SEC or end - now > PDT_MAX_FUTURE_SEC:
+        return "stale_pdt"
+    return None
+
+
+def recheck_frozen(rec: dict) -> tuple[bool, dict]:
+    """无 PDT 入围候选复抓：序号与分片列表都不推进判定冻结。
+
+    返回 (keep, rec)。复抓失败不淘汰，避免网络抖动误杀真源。
+    """
+    meta0 = rec.get("_playlist_meta")
+    probe_url = rec.get("probe_url") or rec["url"]
+    if not meta0 or meta0.get("pdt_end_epoch") is not None:
+        return True, rec
+    wait_needed = min(
+        max(float(meta0.get("target_dur") or 0), FROZEN_RECHECK_MIN_WAIT),
+        FROZEN_RECHECK_MAX_WAIT,
+    )
+    elapsed = time.time() - float(rec.get("_checked_at_epoch") or time.time())
+    if elapsed < wait_needed:
+        time.sleep(wait_needed - elapsed)
+    try:
+        req = urllib.request.Request(probe_url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=TIMEOUT_CHECK, context=SSL_CTX) as r:
+            txt = r.read(DIRECT_SAMPLE_BYTES).decode("utf-8", errors="ignore")
+            final = r.geturl() or probe_url
+    except Exception:
+        return True, {**rec, "frozen_recheck": "fetch_failed_kept"}
+    meta1 = parse_playlist_meta(txt, final)
+    if meta1["endlist"]:
+        return False, {**rec, "reason": "vod_endlist"}
+    if pdt_stale_reason(meta1):
+        return False, {**rec, "reason": "stale_pdt"}
+    if meta1["fingerprint"] == meta0["fingerprint"] and meta1["segs"]:
+        return False, {**rec, "reason": "frozen_playlist"}
+    return True, {**rec, "frozen_recheck": "advanced"}
+
+
+def check_seed_stream(item: dict) -> tuple[bool, dict]:
+    """种子检查 = 普通检查 + 无 PDT 时冻结复抓（与入围候选同标准）。"""
+    ok, rec = check_stream(item, False)
+    if not ok:
+        return ok, rec
+    return recheck_frozen(rec)
+
+
 def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
     url = item["url"]
+    if BAD_URL_RE.search(url):
+        return False, {**item, "reason": "blacklisted"}
     if is_ipv6_url(url) and not allow_ipv6:
         return False, {**item, "reason": "ipv6_skip"}
 
@@ -611,6 +748,10 @@ def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
             speed_kbps = 0.0
             verified_seg = False
             probe_url = final_url
+            output_url = url
+            stream_bitrate_mbps = 0.0
+            playlist_meta = None
+            checked_at_epoch = time.time()
 
             if is_m3u:
                 playlist_txt = chunk.decode("utf-8", errors="ignore")
@@ -631,9 +772,27 @@ def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
                         if "#extm3u" not in sub_txt.lower():
                             return False, {**item, "reason": "bad_variant"}
                         playlist_txt = sub_txt
+                        # 输出最高画质变体直链（播放器不必自适应爬档）；
+                        # 变体带 token/sign 等时效参数时保留 master，避免直链先过期。
+                        if not re.search(r"(token|sign|auth|expires|key=)", playlist_url, re.I):
+                            output_url = playlist_url
+
+                # 新鲜度：ENDLIST 是点播/轮播，PDT 太旧/太超前是冻结假源
+                playlist_meta = parse_playlist_meta(playlist_txt, playlist_url)
+                checked_at_epoch = time.time()
+                if playlist_meta["endlist"]:
+                    return False, {**item, "reason": "vod_endlist"}
+                stale = pdt_stale_reason(playlist_meta)
+                if stale:
+                    return False, {**item, "reason": stale}
 
                 # Now sample an actual media segment from the media playlist
-                seg_url = extract_media_segment(playlist_txt, playlist_url)
+                seg_dur = 0.0
+                seg_url = None
+                if playlist_meta["segs"]:
+                    seg_dur, seg_url = playlist_meta["segs"][-1]
+                if not seg_url:
+                    seg_url = extract_media_segment(playlist_txt, playlist_url)
                 if not seg_url:
                     return False, {**item, "reason": "no_segment"}
                 if BAD_URL_RE.search(seg_url):
@@ -658,6 +817,24 @@ def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
                     speed_kbps = round((len(s_data) / 1024.0) / s_dt, 1)
                     verified_seg = True
                     total_ms = round((time.monotonic() - start) * 1000.0, 1)
+                    # 码率估算：分片总字节（Content-Range 总长优先）÷ EXTINF 时长，
+                    # 只下 256KB 样本，不下完整大分片拖慢 CI。
+                    seg_total = None
+                    crange = sr.headers.get("Content-Range") or ""
+                    m_cr = re.search(r"/(\d+)\s*$", crange)
+                    if m_cr:
+                        seg_total = int(m_cr.group(1))
+                    elif sr.headers.get("Content-Length"):
+                        try:
+                            seg_total = int(sr.headers.get("Content-Length"))
+                        except ValueError:
+                            seg_total = None
+                    if seg_total is None and len(s_data) < SEGMENT_SAMPLE_BYTES:
+                        seg_total = len(s_data)  # 整个分片已下完
+                    if seg_total and seg_dur > 0:
+                        stream_bitrate_mbps = round(seg_total * 8 / seg_dur / 1e6, 2)
+                    elif bw > 0:
+                        stream_bitrate_mbps = round(bw / 1e6, 2)
             else:
                 # Direct TS/FLV stream check
                 is_ts = len(chunk) >= 188 and chunk[0:1] == b"\x47"
@@ -683,6 +860,10 @@ def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
                 "has_video": None,  # set by ffprobe if run
                 "bandwidth": bw,
                 "probe_url": probe_url,
+                "output_url": output_url,
+                "stream_bitrate_mbps": stream_bitrate_mbps,
+                "_playlist_meta": playlist_meta,
+                "_checked_at_epoch": checked_at_epoch,
                 "hint_score": hint_quality_score(item["name"], url),
             }
     except urllib.error.HTTPError as e:
@@ -795,7 +976,32 @@ def pre_rank_candidate(rec: dict) -> tuple:
     # Prefer curated sources for HK/MO/TW
     src = (rec.get("source") or "").lower()
     hkmotw_src_bonus = 0 if (grp == "港澳台频道" and ("jamsluuuuu" in src or "iptv-org" in src)) else 1
-    return (dead_host_pen, relay_pen, hkmotw_src_bonus, cdn_bonus, php_pen, -rec.get("hint_score", 100))
+    # 画质提示提前：标 4K/1080 的候选优先进入实测配额，不被 CDN 加分挤掉
+    return (dead_host_pen, relay_pen, hkmotw_src_bonus, -rec.get("hint_score", 100), cdn_bonus, php_pen)
+
+
+def effective_res_bucket(e: dict) -> int:
+    """分辨率档按码率修正：低码率不得仅凭分辨率胜出。
+
+    - 真 4K 但码率 <6 Mbps 降到 1080 档（实测深圳卫视 4K 5.69 Mbps，
+      不应压过 8 Mbps 的 1080p50）；
+    - 1080p 码率 <1.5 Mbps 降到 720 档，<0.8 Mbps 降到 SD 档
+      （实测湖南卫视现行源 1080p 仅 0.5 Mbps）。
+    码率未知（0）不降档，避免误杀测不到码率的源。
+    """
+    bucket = res_bucket(int(e.get("res_h", 0) or 0))
+    br = float(e.get("stream_bitrate_mbps", 0) or 0)
+    if br <= 0:
+        return bucket
+    if bucket >= 4 and br < 6.0:
+        return 3
+    if bucket == 3 and br < 0.8:
+        return 1
+    if bucket == 3 and br < 1.5:
+        return 2
+    if bucket == 2 and br < 0.5:
+        return 1
+    return bucket
 
 
 def quality_rank_key(e: dict) -> tuple:
@@ -808,27 +1014,32 @@ def quality_rank_key(e: dict) -> tuple:
     # 2. For domestic channels: domestic direct MUST beat overseas relay
     relay_pen = 1 if (domestic and is_overseas_relay(url)) else 0
     cdn_rank = 0 if (domestic and is_domestic_cdn(url)) else 1
-    # 3. Actual resolution bucket (4K > 1080p > 720p > SD > unknown)
-    rb = -res_bucket(int(e.get("res_h", 0)))
-    # 4. High FPS bonus (50/60fps > 25/30fps)
+    # 3. 有效分辨率档（已按码率修正，见 effective_res_bucket）
+    rb = -effective_res_bucket(e)
+    # 4. 码率优先（同档内）：未知码率按 2 Mbps 中性值，
+    #    已知低码（0.5）排在未知之后，已知高码（8）排在未知之前
+    br = float(e.get("stream_bitrate_mbps", 0) or 0)
+    br_key = -min(br, 30.0) if br > 0 else -2.0
+    # 5. High FPS bonus (50/60fps > 25/30fps)
     fps_rank = 0 if float(e.get("fps", 0)) >= 48.0 else 1
-    # 5. Direct stream beats dynamic php proxy
+    # 6. Direct stream beats dynamic php proxy
     php_pen = 1 if is_dynamic_php(url) else 0
-    # 6. Throughput & latency (reward >= 400 KB/s, faster response)
+    # 7. Throughput & latency
     spd = float(e.get("speed_kbps", 0.0))
     spd_bucket = 0 if spd >= 1200 else (1 if spd >= 500 else (2 if spd >= 180 else 3))
     lat = float(e.get("latency", 9999.0))
-    # 7. Exact res height, bandwidth, IPv4 preference
+    # 8. Exact res height, bandwidth, IPv4 preference
     return (
         hv_rank,
         relay_pen,
         rb,
+        br_key,
         fps_rank,
         php_pen,
         cdn_rank,
         spd_bucket,
-        -int(e.get("res_h", 0)),
-        -int(e.get("bandwidth", 0)),
+        -int(e.get("res_h", 0) or 0),
+        -int(e.get("bandwidth", 0) or 0),
         lat,
         1 if is_ipv6_url(url) else 0,
     )
@@ -905,6 +1116,8 @@ def load_seed_entries(path: str) -> list[dict]:
         items = parse_m3u(txt, source_url="seed")
         out = []
         for it in items:
+            if BAD_URL_RE.search(it["url"]):
+                continue  # 黑名单种子不得靠保留逻辑续命
             norm = normalize_name(it["name"])
             grp = classify_channel(norm, it["group"])
             if not norm or not grp:
@@ -922,6 +1135,8 @@ def load_seed_entries(path: str) -> list[dict]:
                 "codec": "",
                 "has_video": None,
                 "bandwidth": 0,
+                "stream_bitrate_mbps": 0.0,
+                "output_url": it["url"],
                 "hint_score": hint_quality_score(it["name"], it["url"]),
                 "is_seed": True,
             })
@@ -945,15 +1160,16 @@ def write_m3u(path: str, grouped: dict[str, list[dict]], max_per_ch: int) -> tup
             seen_ch_url = set()
             kept = 0
             for e in ch_items:
-                if e["url"] in seen_ch_url:
+                out_url = e.get("output_url") or e["url"]
+                if out_url in seen_ch_url:
                     continue
-                seen_ch_url.add(e["url"])
+                seen_ch_url.add(out_url)
                 logo = e.get("tvg_logo") or f"{LOGO_BASE}{urllib.parse.quote(clean_logo_name(ch_name))}.png"
                 tvg_name = clean_logo_name(ch_name) if ch_name.startswith("CCTV-") else ch_name
                 lines.append(
                     f'#EXTINF:-1 tvg-name="{tvg_name}" tvg-logo="{logo}" group-title="{grp}",{ch_name}'
                 )
-                lines.append(e["url"])
+                lines.append(out_url)
                 total += 1
                 grp_count += 1
                 kept += 1
@@ -1024,6 +1240,8 @@ def main():
             "codec": "",
             "has_video": None,
             "bandwidth": 0,
+            "stream_bitrate_mbps": 0.0,
+            "output_url": url,
             "hint_score": hint_quality_score(item["name"], url),
         }
         if is_ipv6_url(url):
@@ -1049,7 +1267,40 @@ def main():
 
     print(f"[STAGE1] SegVerifiedLive={ok_count}/{len(probe_list)} FailReasons={dict(sorted(fail_reasons.items(), key=lambda x: -x[1])[:10])}")
 
-    # Stage 2: ffprobe real resolution/codec/fps for top N per channel
+    # Stage 1.5: 无 PDT 入围候选冻结复抓（每台前 FFPROBE_TOP_N 名 + 标 4K 候选，
+    # 与 Stage2 ffprobe 集合一致；并行复抓，等待封顶，CI 增量约 1 分钟内）
+    frozen_dropped = 0
+    recheck_targets: list[dict] = []
+    recheck_ids: set[int] = set()
+    for grp in GROUP_ORDER:
+        by_name_tmp = defaultdict(list)
+        for rec in live_grouped[grp]:
+            by_name_tmp[rec["norm_name"]].append(rec)
+        for ch_name, recs in by_name_tmp.items():
+            ranked_tmp = sorted(recs, key=quality_rank_key)
+            finalists = list(ranked_tmp[:FFPROBE_TOP_N])
+            finalists += [r for r in ranked_tmp[FFPROBE_TOP_N:] if r.get("hint_score", 0) >= 300]
+            for rec in finalists:
+                meta = rec.get("_playlist_meta")
+                if meta and meta.get("pdt_end_epoch") is None and id(rec) not in recheck_ids:
+                    recheck_ids.add(id(rec))
+                    recheck_targets.append(rec)
+    if recheck_targets:
+        dropped_ids: set[int] = set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS_CHECK) as ex:
+            fut_map = {ex.submit(recheck_frozen, r): r for r in recheck_targets}
+            for fut in concurrent.futures.as_completed(fut_map):
+                keep, rec = fut.result()
+                if not keep:
+                    dropped_ids.add(id(fut_map[fut]))
+                    frozen_dropped += 1
+                    fail_reasons[rec.get("reason", "frozen_playlist")] += 1
+        if dropped_ids:
+            for grp in GROUP_ORDER:
+                live_grouped[grp] = [r for r in live_grouped[grp] if id(r) not in dropped_ids]
+    print(f"[STAGE1.5] FrozenRecheck targets={len(recheck_targets)} dropped={frozen_dropped}")
+
+    # Stage 2: ffprobe real resolution/codec/fps；每台前 N 名 + 标 4K 候选全部
     to_probe = []
     other_live = defaultdict(list)
     for grp in GROUP_ORDER:
@@ -1058,10 +1309,17 @@ def main():
             by_name[rec["norm_name"]].append(rec)
         for ch_name, recs in by_name.items():
             ranked = sorted(recs, key=quality_rank_key)
-            for rec in ranked[:FFPROBE_TOP_N]:
-                to_probe.append(rec)
-            for rec in ranked[FFPROBE_TOP_N:]:
-                other_live[grp].append(rec)
+            probe_set = list(ranked[:FFPROBE_TOP_N])
+            extra_4k = [
+                r for r in ranked[FFPROBE_TOP_N:]
+                if r.get("hint_score", 0) >= 300 or int(r.get("res_h", 0) or 0) >= 2000
+            ][:FFPROBE_4K_MAX_PER_CHANNEL]
+            probe_set += extra_4k
+            probe_ids = {id(r) for r in probe_set}
+            to_probe.extend(probe_set)
+            for rec in ranked:
+                if id(rec) not in probe_ids:
+                    other_live[grp].append(rec)
 
     probed_results = defaultdict(list)
     dropped_audio_or_bad = 0
@@ -1101,10 +1359,14 @@ def main():
     # In CI mode (overseas GitHub runner), preserve existing domestic direct seeds if only timed out (not 404/410/html/pure_audio)
     geo_preserved = 0
     if args.mode == "ci" and seed_items:
-        dead_reasons = {"http_404", "http_410", "html", "pure_audio", "bad_seg_url"}
+        # 新鲜度/黑名单类失败绝不保留种子（防冻结假源续命）
+        dead_reasons = {
+            "http_404", "http_410", "html", "pure_audio", "bad_seg_url",
+            "blacklisted", "stale_pdt", "vod_endlist", "frozen_playlist",
+        }
         have_ch_url = {(r["group_norm"], r["norm_name"]): r for grp in GROUP_ORDER for r in final_grouped[grp]}
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
-            seed_futs = {ex.submit(check_stream, s, False): s for s in seed_items if is_domestic_cdn(s["url"])}
+            seed_futs = {ex.submit(check_seed_stream, s): s for s in seed_items if is_domestic_cdn(s["url"])}
             for fut in concurrent.futures.as_completed(seed_futs):
                 s = seed_futs[fut]
                 ok, rec = fut.result()
@@ -1135,6 +1397,7 @@ def main():
     win_res = defaultdict(int)
     win_speeds = []
     win_lats = []
+    win_bitrates_main = []  # 央视+卫视 winner 码率（Mbps，已知码率才计）
     for grp in GROUP_ORDER:
         by_name = defaultdict(list)
         for e in final_grouped[grp]:
@@ -1162,9 +1425,17 @@ def main():
                 win_speeds.append(best["speed_kbps"])
             if best.get("latency", 9999) < 9000:
                 win_lats.append(best["latency"])
+            if grp in ("央视频道", "卫视频道") and float(best.get("stream_bitrate_mbps", 0) or 0) > 0:
+                win_bitrates_main.append(float(best["stream_bitrate_mbps"]))
 
     avg_speed = round(sum(win_speeds) / len(win_speeds), 1) if win_speeds else 0.0
     avg_lat = round(sum(win_lats) / len(win_lats), 1) if win_lats else 0.0
+    win_bitrates_main.sort()
+    median_bitrate_main = (
+        round(win_bitrates_main[len(win_bitrates_main) // 2], 2) if win_bitrates_main else 0.0
+    )
+    dropped_stale = fail_reasons.get("stale_pdt", 0) + fail_reasons.get("vod_endlist", 0)
+    dropped_frozen = fail_reasons.get("frozen_playlist", 0)
 
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     stats = {
@@ -1186,6 +1457,10 @@ def main():
         "overseas_relay_in_domestic": win_overseas_relay_cnt,
         "avg_segment_speed_kbps": avg_speed,
         "avg_latency_ms": avg_lat,
+        "dropped_stale_pdt_or_vod": dropped_stale,
+        "dropped_frozen_playlist": dropped_frozen,
+        "winner_bitrate_median_mbps_cctv_satellite": median_bitrate_main,
+        "winner_bitrate_known_cctv_satellite": len(win_bitrates_main),
     }
     with open("stats.json", "w", encoding="utf-8", newline="\n") as f:
         json.dump(stats, f, ensure_ascii=False, indent=2)
@@ -1204,9 +1479,10 @@ def main():
 ## 核心优化（已淘汰假高清与纯音频/游戏流）
 
 1. **真实 HLS 分片测活**：不再只读主清单前 32KB；自动跟踪 master playlist 最高画质变体，并实测下载媒体分片验证吞吐速度与起播延迟。
-2. **`ffprobe` 真画质核验**：对每个频道前 3 条候选做视频轨、真实分辨率、帧率与编码探测，彻底剔除纯音频流与假 4K/8K。
-3. **国内直连优先**：央视/卫视/地方台优先国内直连 CDN 线路，海外低码率中转站仅在无国内可用源时兜底；港澳台采用每日抽帧核验与官方直连源优先。
-4. **严格去重与过滤**：统一 CCTV / CGTN / 港澳台繁简别名，拦截游戏直播、广告流、购物台、广播电台及 `##` 脏拼接 URL。
+2. **新鲜度核验（防冻结假源）**：节目时间（PROGRAM-DATE-TIME）距今超过 30 分钟、带 ENDLIST 的点播/轮播直接淘汰；无节目时间的入围候选间隔复抓，播放列表序号与分片不变判定冻结淘汰。已知冻结源族整族拦截，种子保留同样过新鲜度检查。
+3. **`ffprobe` 真画质 + 码率核验**：每频道前 3 条候选与全部标 4K 候选做视频轨、真实分辨率、帧率探测；分片码率实测进打分，低码 4K 不压高码 1080p、低码 1080p 重罚，剔除纯音频流与假 4K/8K。
+4. **国内直连优先**：央视/卫视/地方台优先国内直连 CDN 线路，海外低码率中转站仅在无国内可用源时兜底；港澳台采用每日抽帧核验与官方直连源优先。
+5. **严格去重与过滤**：统一 CCTV / CGTN / 港澳台繁简别名，拦截游戏直播、广告流、购物台、广播电台及 `##` 脏拼接 URL。
 
 ## 最新统计（{now_utc}，模式 `{args.mode}`）
 
@@ -1223,6 +1499,7 @@ def main():
 - `live.m3u` 实测画质分布：`4K={win_res['4K']}` / `1080p={win_res['1080p']}` / `720p={win_res['720p']}` / `SD={win_res['SD']}` / `未知={win_res['unknown']}`
 - 国内台直连域名占比：**{win_domestic_cnt}/{win_domestic_total}**（海外中转兜底：{win_overseas_relay_cnt}）
 - 平均分片吞吐：**{avg_speed} KB/s**，平均起播耗时：**{avg_lat} ms**
+- 央视+卫视 winner 码率中位数：**{median_bitrate_main} Mbps**（已知码率 {len(win_bitrates_main)} 台）；本轮淘汰冻结/过期源：节目时间过期或点播 {dropped_stale} 条、播放列表冻结 {dropped_frozen} 条
 """
     with open("README.md", "w", encoding="utf-8", newline="\n") as f:
         f.write(readme)
