@@ -120,13 +120,51 @@ DEPRIORITIZED_PROBE_HOSTS = {
 # Known non-TV / game streaming / ad / dead hosts or paths
 # ali-m-l.cztv.com/channels/lantian/ 一族 2026-12-26 实测 18 条全为冻结循环假源
 # （节目时间写死在 2020/2023/2025 年、3 分片无限循环），整族拦截。
+# event.pull.hebtv.com/jishi/ 2026-12-26 实机为 TVU 测试卡（曾被选为 CCTV-13），
+# 同 host 的 /live/live101.m3u8（河北4K）不在此列，只拦 jishi 路径。
 BAD_URL_RE = re.compile(
     r"(live\.metshop\.top|/huya/|/douyu/|/bilibili/|ads\.ottera\.tv|"
     r"/audio/|\.mp3($|\?)|\.aac($|\?)|50\.7\.238\.114|pluto\.tv|plex\.tv|"
     r"amtb\.cn|vod\.|trailer|preview|"
-    r"ali-m-l\.cztv\.com/channels/lantian/)",
+    r"ali-m-l\.cztv\.com/channels/lantian/|"
+    r"event\.pull\.hebtv\.com/jishi/)",
     re.I,
 )
+
+# tsfile 运营商源台号映射：tsfile/live/NNNN_1 中 NNNN 即央视台号
+# （0001=CCTV-1 ... 0013=CCTV-13 ... 0017=CCTV-17，1005=CCTV-5+）。
+# 2026-12-26 审计：live 清单央视 tsfile 条目台号全对版，但上游池中存在
+# 0012 标 CCTV-13、0016 标 CCTV-5+ 等错标候选，错台源画质再好也不能选。
+TSFILE_CCTV_RE = re.compile(r"tsfile/live/(\d{4})_", re.I)
+
+
+def cctv_expected_tsfile_code(norm_name: str) -> str | None:
+    m = re.match(r"^CCTV-(\d+)(\+?)(?:\s|$)", norm_name, re.I)
+    if not m:
+        return None
+    num = int(m.group(1))
+    if m.group(2) == "+":
+        return "1005" if num == 5 else None
+    if 1 <= num <= 17:
+        return f"{num:04d}"
+    return None
+
+
+def is_tsfile_cctv_mismatch(norm_name: str, url: str) -> bool:
+    """CCTV 台名与 tsfile 台号不一致 -> 错台，淘汰。非 CCTV/非 tsfile 不判。"""
+    expected = cctv_expected_tsfile_code(norm_name)
+    if not expected:
+        return False
+    m = TSFILE_CCTV_RE.search(url)
+    if not m:
+        return False
+    code = m.group(1)
+    # 只对已知央视台号段判定，避免误杀地方台 tsfile 编号
+    if code not in {f"{i:04d}" for i in range(1, 18)} | {"1005"}:
+        return False
+    if norm_name.upper().startswith("CCTV-5+"):
+        return code not in ("1005", "0005")
+    return code != expected
 
 BAD_NAME_RE = re.compile(
     r"(测试|购物|彩票|成人|18\+|福利|色情|美女|直播带货|带货|广告|广播|电台|"
@@ -721,6 +759,8 @@ def check_stream(item: dict, allow_ipv6: bool = False) -> tuple[bool, dict]:
     url = item["url"]
     if BAD_URL_RE.search(url):
         return False, {**item, "reason": "blacklisted"}
+    if is_tsfile_cctv_mismatch(item.get("norm_name", ""), url):
+        return False, {**item, "reason": "tsfile_mismatch"}
     if is_ipv6_url(url) and not allow_ipv6:
         return False, {**item, "reason": "ipv6_skip"}
 
@@ -1060,6 +1100,51 @@ def sort_channel_key(name: str):
     return (2, 0, 0, name)
 
 
+
+def inject_cctv_tsfile_candidates(candidates: list[dict], seed_items: list[dict], seen_urls: set) -> int:
+    """CCTV 种子候选注入：用池中已见的 tsfile 主机拼正确台号。
+
+    上游池常缺 CCTV-13 等台的正确 tsfile 条目（2026-12-26 只剩测试卡胜出），
+    但同族主机 0001-0017 台号规律明确。取出现次数最多的至多 3 个 tsfile
+    模板 URL，为 CCTV-1..17/5+ 合成正确台号候选进探活池，实测不过自然淘汰。
+    """
+    from collections import Counter
+    templates: Counter = Counter()
+    template_url: dict[str, str] = {}
+    for rec in list(candidates) + list(seed_items):
+        url = rec["url"]
+        m = TSFILE_CCTV_RE.search(url)
+        if not m or is_tsfile_cctv_mismatch(rec.get("norm_name", ""), url):
+            continue
+        if not cctv_expected_tsfile_code(rec.get("norm_name", "")):
+            continue
+        host = get_host(url)
+        templates[host] += 1
+        template_url.setdefault(host, url)
+    added = 0
+    for host, _cnt in templates.most_common(3):
+        tmpl = template_url[host]
+        for num in list(range(1, 18)) + ["5+"]:
+            name = f"CCTV-{num}"
+            code = cctv_expected_tsfile_code(name)
+            if not code:
+                continue
+            url = TSFILE_CCTV_RE.sub(f"tsfile/live/{code}_", tmpl, count=1)
+            if url in seen_urls or BAD_URL_RE.search(url):
+                continue
+            seen_urls.add(url)
+            candidates.append({
+                "name": name, "tvg_name": name.replace("-", ""), "tvg_logo": "",
+                "group": "央视频道", "source": "cctv-tsfile-seed",
+                "url": url, "norm_name": name, "group_norm": "央视频道",
+                "latency": 9999.0, "speed_kbps": 0.0, "verified_seg": False,
+                "res_w": 0, "res_h": 0, "fps": 0.0, "codec": "",
+                "has_video": None, "bandwidth": 0, "stream_bitrate_mbps": 0.0,
+                "output_url": url, "hint_score": 220,
+            })
+            added += 1
+    return added
+
 def build_probe_list(candidates: list[dict]) -> list[dict]:
     quota = {
         "央视频道": 18,
@@ -1122,6 +1207,8 @@ def load_seed_entries(path: str) -> list[dict]:
             grp = classify_channel(norm, it["group"])
             if not norm or not grp:
                 continue
+            if is_tsfile_cctv_mismatch(norm, it["url"]):
+                continue  # 错台种子不得续命
             out.append({
                 **it,
                 "norm_name": norm,
@@ -1222,6 +1309,8 @@ def main():
         norm = normalize_name(item["name"])
         if not norm or len(norm) > 28 or is_cgtn_url_mismatch(norm, url):
             continue
+        if is_tsfile_cctv_mismatch(norm, url):
+            continue  # tsfile 台号与台名不一致 = 错台源（如 0012 标 CCTV-13）
         grp = classify_channel(norm, item["group"])
         if not grp:
             continue
@@ -1249,6 +1338,9 @@ def main():
         else:
             candidates.append(rec)
 
+    injected = inject_cctv_tsfile_candidates(candidates, seed_items, seen_urls)
+    if injected:
+        print(f"[SEED] Injected {injected} CCTV tsfile candidates from known hosts")
     probe_list = build_probe_list(candidates)
     print(f"[INFO] Sources={ok_sources}/{len(sources)}, Unique IPv4={len(candidates)}, IPv6={len(ipv6_candidates)}, Probing={len(probe_list)}")
 
@@ -1362,7 +1454,7 @@ def main():
         # 新鲜度/黑名单类失败绝不保留种子（防冻结假源续命）
         dead_reasons = {
             "http_404", "http_410", "html", "pure_audio", "bad_seg_url",
-            "blacklisted", "stale_pdt", "vod_endlist", "frozen_playlist",
+            "blacklisted", "stale_pdt", "vod_endlist", "frozen_playlist", "tsfile_mismatch",
         }
         have_ch_url = {(r["group_norm"], r["norm_name"]): r for grp in GROUP_ORDER for r in final_grouped[grp]}
         with concurrent.futures.ThreadPoolExecutor(max_workers=24) as ex:
