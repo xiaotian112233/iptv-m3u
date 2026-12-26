@@ -1,40 +1,52 @@
 {
-  "updated_at": "2026-12-26 04:14 UTC",
+  "updated_at": "2026-12-26 05:24 UTC",
   "mode": "ci",
   "ffprobe_enabled": true,
   "sources_fetched": "17/17",
-  "raw_total": 12382,
-  "probed": 3809,
-  "live_raw_ok": 1163,
-  "dropped_no_video": 112,
-  "geo_preserved_seeds": 15,
-  "live_m3u_entries": 582,
+  "raw_total": 12384,
+  "probed": 3965,
+  "live_raw_ok": 1194,
+  "dropped_no_video": 118,
+  "geo_preserved_seeds": 16,
+  "live_m3u_entries": 592,
   "live_by_group": {
-    "央视频道": 39,
-    "卫视频道": 46,
+    "央视频道": 42,
+    "卫视频道": 47,
     "港澳台频道": 113,
-    "地方频道": 384
+    "地方频道": 390
   },
-  "full_m3u_entries": 769,
+  "full_m3u_entries": 792,
   "full_by_group": {
-    "央视频道": 70,
-    "卫视频道": 86,
-    "港澳台频道": 160,
-    "地方频道": 453
+    "央视频道": 75,
+    "卫视频道": 87,
+    "港澳台频道": 156,
+    "地方频道": 474
   },
   "winner_resolution": {
-    "1080p": 298,
+    "1080p": 287,
     "4K": 7,
-    "SD": 75,
-    "720p": 121,
-    "unknown": 81
+    "720p": 125,
+    "unknown": 100,
+    "SD": 73
   },
-  "domestic_cdn_winners": "191/469",
+  "domestic_cdn_winners": "197/479",
   "overseas_relay_in_domestic": 38,
-  "avg_segment_speed_kbps": 333.0,
-  "avg_latency_ms": 2274.1,
-  "dropped_stale_pdt_or_vod": 92,
-  "dropped_frozen_playlist": 11,
-  "winner_bitrate_median_mbps_cctv_satellite": 5.83,
-  "winner_bitrate_known_cctv_satellite": 77
+  "avg_segment_speed_kbps": 369.2,
+  "avg_latency_ms": 2669.9,
+  "dropped_stale_pdt_or_vod": 119,
+  "dropped_frozen_playlist": 14,
+  "winner_bitrate_median_mbps_cctv_satellite": 4.4,
+  "winner_bitrate_known_cctv_satellite": 78,
+  "hot_channels_present": [
+    "CHC动作电影",
+    "CHC家庭影院",
+    "五星体育",
+    "优漫卡通",
+    "卡酷少儿",
+    "第一财经",
+    "金鹰卡通",
+    "风云剧场",
+    "风云足球",
+    "高尔夫网球"
+  ]
 }
