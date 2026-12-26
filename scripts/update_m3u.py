@@ -369,6 +369,47 @@ CCTV_SPECIAL_KEEP = (
     "世界地理", "发现之旅", "电视指南", "老故事", "中学生",
 )
 
+# 热门台保障（2026-12-26 邓洋要求补齐）：上游池里都有源，但 CHC/风云/卡通等
+# 台名不含央视/卫视/地方关键词，被 classify_channel 判 None 整台丢弃；
+# 五星体育/第一财经等虽归地方，地方探活配额只有 4 条，CI 海外出口常全灭。
+# 热门台固定分组 + 别名归一 + 探活配额提升到央视级 + ffprobe 前 6 名，
+# 新鲜度/冻结/测试卡检查不放松，测不过照样不进清单。
+HOT_CHANNEL_GROUPS = {
+    "CHC高清电影": "地方频道",
+    "CHC家庭影院": "地方频道",
+    "CHC动作电影": "地方频道",
+    "五星体育": "地方频道",
+    "风云足球": "央视频道",
+    "高尔夫网球": "央视频道",
+    "金鹰卡通": "地方频道",
+    "优漫卡通": "地方频道",
+    "卡酷少儿": "地方频道",
+    "风云剧场": "央视频道",
+    "第一财经": "地方频道",
+}
+HOT_CHANNEL_ALIASES = {
+    "高清电影": "CHC高清电影",
+    "chc-hd": "CHC高清电影",
+    "chchd": "CHC高清电影",
+    "家庭影院": "CHC家庭影院",
+    "动作电影": "CHC动作电影",
+    "newtv动作电影": "CHC动作电影",
+    "电影_动作电影": "CHC动作电影",
+    "电影动作电影": "CHC动作电影",
+    "cctv风云足球": "风云足球",
+    "cctv-风云足球": "风云足球",
+    "cctv风云剧场": "风云剧场",
+    "cctv-风云剧场": "风云剧场",
+    "卡酷动画": "卡酷少儿",
+    "北京卡酷少儿": "卡酷少儿",
+    "brtv卡酷少儿": "卡酷少儿",
+    "上海第一财经": "第一财经",
+    "金鹰卡通(湖南)": "金鹰卡通",
+    "金鹰卡通（湖南）": "金鹰卡通",
+}
+HOT_PROBE_QUOTA = 18
+HOT_FFPROBE_TOP_N = 6
+
 FFPROBE_BIN = shutil.which("ffprobe")
 
 
@@ -445,6 +486,8 @@ def classify_channel(name: str, orig_group: str) -> str | None:
     gs = to_simplified(orig_group)
     if BAD_NAME_RE.search(ns) or BAD_NAME_RE.search(gs):
         return None
+    if ns in HOT_CHANNEL_GROUPS:
+        return HOT_CHANNEL_GROUPS[ns]
     if CCTV_KW.search(ns) or any(k in gs.upper() for k in ("央视", "CCTV", "CGTN")):
         if any(k in ns.upper() for k in ("CCTV", "CGTN", "央视", "中央", "CETV", "中国教育")):
             return "央视频道"
@@ -475,6 +518,13 @@ def normalize_name(name: str) -> str:
     n = re.sub(r"\s*(?:HD|FHD|UHD|高清|超清|蓝光|标清|流畅|备用|电信|联通|移动|ipv[46]|v[46])\s*$", "", n, flags=re.I)
     n = re.sub(r"\s*\b(?:1080p|720p|576i|576p|480p|2160p)\b\s*$", "", n, flags=re.I)
     n = n.strip(" -_|·/")
+
+    # 热门台别名归一（CHC/风云/卡酷/第一财经等变体并到标准台名）
+    hot = HOT_CHANNEL_ALIASES.get(re.sub(r"\s+", "", n).lower())
+    if hot:
+        return hot
+    if n in HOT_CHANNEL_GROUPS:
+        return n
 
     low = n.lower()
     # CGTN canonicalization
@@ -1162,9 +1212,14 @@ def build_probe_list(candidates: list[dict]) -> list[dict]:
 
     probe_list: list[dict] = []
     # Guarantee every channel in each group gets round-robin probe slots before extra backups
+    # 热门台配额提升到央视级（18），且地方组内热门台排在普通地方台之前，
+    # 避免 MAX_CHECK_CANDIDATES 截断时热门台被挤掉。
     for grp in GROUP_ORDER:
-        ch_keys = sorted(k for k in by_ch if k[0] == grp)
-        max_q = quota.get(grp, 4)
+        ch_keys = sorted(
+            (k for k in by_ch if k[0] == grp),
+            key=lambda k: (0 if k[1] in HOT_CHANNEL_GROUPS else 1, k[1]),
+        )
+        max_q = max(quota.get(grp, 4), HOT_PROBE_QUOTA)
         per_ch_host: dict[tuple[tuple[str, str], str], int] = defaultdict(int)
         per_ch_idx: dict[tuple[str, str], int] = defaultdict(int)
         per_ch_picked: dict[tuple[str, str], int] = defaultdict(int)
@@ -1173,7 +1228,8 @@ def build_probe_list(candidates: list[dict]) -> list[dict]:
             for k in ch_keys:
                 if len(probe_list) >= MAX_CHECK_CANDIDATES:
                     return probe_list
-                if per_ch_picked[k] >= max_q:
+                ch_quota = HOT_PROBE_QUOTA if k[1] in HOT_CHANNEL_GROUPS else quota.get(grp, 4)
+                if per_ch_picked[k] >= ch_quota:
                     continue
                 lst = by_ch[k]
                 idx = per_ch_idx[k]
@@ -1370,8 +1426,9 @@ def main():
             by_name_tmp[rec["norm_name"]].append(rec)
         for ch_name, recs in by_name_tmp.items():
             ranked_tmp = sorted(recs, key=quality_rank_key)
-            finalists = list(ranked_tmp[:FFPROBE_TOP_N])
-            finalists += [r for r in ranked_tmp[FFPROBE_TOP_N:] if r.get("hint_score", 0) >= 300]
+            top_n = HOT_FFPROBE_TOP_N if ch_name in HOT_CHANNEL_GROUPS else FFPROBE_TOP_N
+            finalists = list(ranked_tmp[:top_n])
+            finalists += [r for r in ranked_tmp[top_n:] if r.get("hint_score", 0) >= 300]
             for rec in finalists:
                 meta = rec.get("_playlist_meta")
                 if meta and meta.get("pdt_end_epoch") is None and id(rec) not in recheck_ids:
@@ -1401,9 +1458,10 @@ def main():
             by_name[rec["norm_name"]].append(rec)
         for ch_name, recs in by_name.items():
             ranked = sorted(recs, key=quality_rank_key)
-            probe_set = list(ranked[:FFPROBE_TOP_N])
+            top_n = HOT_FFPROBE_TOP_N if ch_name in HOT_CHANNEL_GROUPS else FFPROBE_TOP_N
+            probe_set = list(ranked[:top_n])
             extra_4k = [
-                r for r in ranked[FFPROBE_TOP_N:]
+                r for r in ranked[top_n:]
                 if r.get("hint_score", 0) >= 300 or int(r.get("res_h", 0) or 0) >= 2000
             ][:FFPROBE_4K_MAX_PER_CHANNEL]
             probe_set += extra_4k
@@ -1553,6 +1611,10 @@ def main():
         "dropped_frozen_playlist": dropped_frozen,
         "winner_bitrate_median_mbps_cctv_satellite": median_bitrate_main,
         "winner_bitrate_known_cctv_satellite": len(win_bitrates_main),
+        "hot_channels_present": sorted(
+            {e["norm_name"] for grp in GROUP_ORDER for e in final_grouped[grp]}
+            & set(HOT_CHANNEL_GROUPS)
+        ),
     }
     with open("stats.json", "w", encoding="utf-8", newline="\n") as f:
         json.dump(stats, f, ensure_ascii=False, indent=2)
