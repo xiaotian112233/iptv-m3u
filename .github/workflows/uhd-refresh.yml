@@ -23,7 +23,7 @@ jobs:
           python-version: '3.11'
       - name: Refresh UHD signed URLs into live.m3u
         run: python3 scripts/uhd_refresh.py
-      - name: Commit if changed (rebase-proof: regenerate on latest main)
+      - name: Commit if changed (regenerate on latest main)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
