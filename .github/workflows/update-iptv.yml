@@ -8,7 +8,7 @@ on:
     paths:
       - 'scripts/update_m3u.py'
       - 'sources.txt'
-      - '.github/workflows/update-iptv.yml'
+      # 改 workflow 本身不再触发十几分钟的选源全轮；验证 workflow 改动用 workflow_dispatch 手动跑
 
 permissions:
   contents: write
@@ -24,6 +24,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 并发组排队醒来时拿最新 main，不要用触发时的旧提交（曾与 UHD 推送撞车被拒）
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -41,15 +44,29 @@ jobs:
           cp live.m3u live_base.m3u
           python3 scripts/uhd_refresh.py
 
-      - name: Commit and push updated playlists
+      - name: Commit and push updated playlists (retry on push race)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add live.m3u live_base.m3u live_full.m3u stats.json README.md
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
-          else
+          for attempt in 1 2 3; do
+            git add live.m3u live_base.m3u live_full.m3u stats.json README.md
+            if git diff --cached --quiet; then
+              echo "No changes to commit."
+              exit 0
+            fi
             git commit -m "chore(iptv): auto-update verified M3U playlists ($(date -u +'%Y-%m-%d %H:%M UTC'))"
-            git pull --rebase origin main || true
-            git push
-          fi
+            if git push origin HEAD:main; then
+              echo "Pushed on attempt $attempt."
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt); moving generated files onto latest main."
+            # 冲突策略：选源生成耗时十几分钟，不整轮重跑；本轮生成文件整体为准
+            # （live.m3u 里的 UHD 签名是本轮刚刷的，下一轮 UHD Refresh 20 分钟内会再刷）。
+            # soft reset 把 HEAD 移到最新 main，再取消全部暂存、只重新暂存生成文件，
+            # 重新提交即 = 最新 main + 本轮生成文件，脚本/workflow 等其余文件不回退。
+            git fetch origin main
+            git reset --soft origin/main
+            git restore --staged .
+          done
+          echo "Push still failing after 3 attempts." >&2
+          exit 1
