@@ -2,15 +2,15 @@
 #EXTINF:-1 tvg-name="北京卫视4K" group-title="超高清",北京卫视4K
 #EXTVLCOPT:http-user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
 #EXTVLCOPT:http-referrer=https://api.chinaaudiovisual.cn/
-https://visual-play.v.btime.com/live/btv_shiting_s110.m3u8?txSecret=37aaae0017351ffbfca8f0adb056f879&txTime=6B2FC155
+https://visual-play.v.btime.com/live/btv_shiting_s110.m3u8?txSecret=a49520bbbe168d969175b27da0944153&txTime=6B2FC4AD
 #EXTINF:-1 tvg-name="东方卫视4K" group-title="超高清",东方卫视4K
 #EXTVLCOPT:http-user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
 #EXTVLCOPT:http-referrer=https://api.chinaaudiovisual.cn/
-https://dfaudiovisual-pull.netapitest.com/smg/dtv4k08.m3u8?txSecret=08af31442fb5c3889ae30d33dfba99d3&txTime=6B2FC155
+https://dfaudiovisual-pull.netapitest.com/smg/dtv4k08.m3u8?txSecret=4a2e5801926840fed39e4453449d314d&txTime=6B2FC4AD
 #EXTINF:-1 tvg-name="江苏卫视4K" group-title="超高清",江苏卫视4K
 #EXTVLCOPT:http-user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
 #EXTVLCOPT:http-referrer=https://api.chinaaudiovisual.cn/
-https://zjcn-live-play-encrypted.jstv.com/4klive/jsws4kpro.m3u8?txSecret=6c3300fe6adec02159f84bfa12712990&txTime=6B2FC155
+https://zjcn-live-play-encrypted.jstv.com/4klive/jsws4kpro.m3u8?txSecret=bd1bb593395ac37d277a03a138f983e0&txTime=6B2FC4AD
 #EXTINF:-1 tvg-name="浙江卫视4K" group-title="超高清",浙江卫视4K
 #EXTVLCOPT:http-user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36
 http://ali-xwl.cztv.com/live/channel4k2160p.m3u8
